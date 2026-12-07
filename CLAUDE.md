@@ -33,5 +33,11 @@ Guidance for agents working on `redcheck-mcp`, the MCP server for RedCheck. See 
 - **Checking tokens:** `load_access_token` calls `GET /mcp-tokens/current`, cached 60 s per token hash (a revocation takes up to a minute). Non-`rcm_` tokens never reach the backend. A backend error (5xx/network) refuses the request but isn't cached.
 - **Pages:** `web/pages.py` (HTML, every value escaped, en/es from `Accept-Language`) and `web/routes.py`. Forms carry the sign-in id and a CSRF token; Google's redirect mode posts to `/login/google` with its own `g_csrf_token` double-submit check, and our sign-in id travels in the `rc_signin` cookie (`SameSite=None; Secure`). Pages send a CSP with `frame-ancestors 'none'`, and no `form-action` (Chrome applies it to the redirect back to the client). Failed logins: 10 per IP every 10 minutes, in memory.
 - **Redirect URIs:** `https`, or `http` on a loopback host. Custom schemes are refused.
-- **DNS rebinding:** bound to localhost, FastMCP only accepts localhost `Host` headers; `server.transport_security` adds `MCP_PUBLIC_URL`'s host so it works behind a proxy.
+- **DNS rebinding:** FastMCP only checks `Host` when bound to localhost. `server.transport_security` keeps the check on whenever `MCP_PUBLIC_URL` is set (the container binds `0.0.0.0`) and adds that URL's host to the localhost ones.
 - **SDK quirk:** `/revoke` requires a `client_secret` form field, even empty, for public clients.
+
+## Deploy (spec `specs/deployment.md`)
+
+- `Dockerfile`: `python:3.13-slim`, non-root, `MCP_HOST=0.0.0.0`, `MCP_DATA_DIR=/data` (a volume). Its `HEALTHCHECK` calls `GET /health` with the standard library (no curl in the image). `/health` must never call the backend: a backend outage shouldn't restart this container.
+- `.github/workflows/deploy.yml` mirrors `redcheck-backend`'s: tests on every PR and push; on `main`, push `redcheck-mcp:latest` to Docker Hub and restart the `mcp` service on the server over SSH. The compose service and NGINX live in `redcheck-infrastructure`.
+- Tests: `tests/test_deploy.py`.
