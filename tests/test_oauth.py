@@ -430,6 +430,86 @@ async def test_pages_escape_the_client_name(http):
     assert "&lt;script&gt;" in page.text
 
 
+# --- resubmitted forms (specs/sign-in-resubmit.md) ---
+
+async def test_double_allow_before_the_exchange_sends_the_same_code(http, backend):
+    flow = await start(http)
+    await log_in(http, flow)
+    first, second = await allow(http, flow), await allow(http, flow)
+    assert first.headers["location"] == second.headers["location"]
+    code = code_of(second)
+    assert (await exchange(http, flow, code)).status_code == 200
+    assert (await exchange(http, flow, code)).status_code == 400
+    assert len(backend.requests("POST", "/mcp-tokens")) == 1
+
+
+async def test_allow_again_after_the_exchange_shows_done(http):
+    flow = await start(http)
+    await log_in(http, flow)
+    assert (await exchange(http, flow, code_of(await allow(http, flow)))).status_code == 200
+    again = await allow(http, flow)
+    assert again.status_code == 200
+    assert "location" not in again.headers
+    assert "RedCheck is connected to Claude. You can close this tab." in again.text
+    assert again.headers["cache-control"] == "no-store"
+
+
+async def test_consent_get_after_approval_behaves_like_the_post(http):
+    flow = await start(http)
+    await log_in(http, flow)
+    code = code_of(await allow(http, flow))
+    page = await http.get("/consent", params={"request": flow["request"]})
+    assert code_of(page) == code
+    await exchange(http, flow, code)
+    page = await http.get("/consent", params={"request": flow["request"]},
+                          headers={"Accept-Language": "es-ES"})
+    assert page.status_code == 200
+    assert "RedCheck ya está conectado a Claude." in page.text
+
+
+async def test_double_deny_sends_the_same_error(http, backend):
+    flow = await start(http)
+    await log_in(http, flow)
+    first = await allow(http, flow, decision="deny")
+    second = await allow(http, flow, decision="deny")
+    assert second.status_code == 303
+    assert first.headers["location"] == second.headers["location"]
+    assert parse_qs(urlparse(second.headers["location"]).query)["error"] == ["access_denied"]
+    assert not backend.requests("POST", "/mcp-tokens")
+
+
+async def test_login_again_goes_to_consent_without_signing_in(http, backend):
+    flow = await start(http)
+    await log_in(http, flow)
+    again = await log_in(http, flow)
+    assert again.status_code == 303
+    assert again.headers["location"] == f"/consent?request={flow['request']}"
+    code_of(await allow(http, flow))
+    after = await log_in(http, flow)
+    assert after.headers["location"] == f"/consent?request={flow['request']}"
+    assert len(backend.requests("POST", "/auth/login")) == 1
+
+
+async def test_resubmit_with_a_wrong_csrf_is_expired(http):
+    flow = await start(http)
+    await log_in(http, flow)
+    code_of(await allow(http, flow))
+    response = await http.post("/consent", data={"request": flow["request"], "csrf": "wrong",
+                                                 "decision": "allow"})
+    assert response.status_code == 400
+    assert "expired" in response.text
+
+
+async def test_finished_sign_ins_are_forgotten_after_ten_minutes(http, clock):
+    flow = await start(http)
+    await log_in(http, flow)
+    code_of(await allow(http, flow))
+    clock.offset += 601
+    response = await allow(http, flow)
+    assert response.status_code == 400
+    assert "expired" in response.text
+
+
 # --- configuration ---
 
 def test_http_needs_a_public_url(monkeypatch, capsys):

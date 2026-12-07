@@ -11,7 +11,7 @@ from mcp.server.fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from ..auth.provider import PendingSignIn, RedCheckOAuthProvider, SignInError
+from ..auth.provider import FinishedSignIn, PendingSignIn, RedCheckOAuthProvider, SignInError
 from . import pages
 
 SIGN_IN_COOKIE = "rc_signin"
@@ -103,6 +103,18 @@ def register(mcp: FastMCP, provider: RedCheckOAuthProvider, *, google_client_id:
     def expired(request: Request) -> Response:
         return _html(pages.expired_page(pages.language(request.headers.get("accept-language"))), 400)
 
+    def to_consent(request_id: str) -> Response:
+        return _redirect(f"/consent?request={request_id}")
+
+    def resume(request: Request, finished: FinishedSignIn) -> Response:
+        """A form resubmitted after the user already decided: go where the first submit went. Approved with the
+        code still unused means the browser lost that redirect, so send it again; once the client has its token,
+        a second callback would only show an error there, so say it's done instead."""
+        if not finished.approved or provider.code_unused(finished):
+            return _redirect(finished.redirect_url)
+        lang = pages.language(request.headers.get("accept-language"))
+        return _html(pages.done_page(lang, client_name=finished.client_name))
+
     async def signed_in(request: Request, sign_in: PendingSignIn,
                         attempt: Callable[[], Awaitable[None]]) -> Response:
         ip = _client_ip(request)
@@ -115,39 +127,52 @@ def register(mcp: FastMCP, provider: RedCheckOAuthProvider, *, google_client_id:
                 limiter.record_failure(ip)
                 return login(request, sign_in, "error_credentials", 401)
             return login(request, sign_in, "error_unavailable", 503)
-        return _redirect(f"/consent?request={sign_in.id}")
+        return to_consent(sign_in.id)
 
     @mcp.custom_route("/login", methods=["GET", "POST"])
     async def login_route(request: Request) -> Response:
         if request.method == "GET":
-            sign_in = provider.sign_in(request.query_params.get("request"))
-            return login(request, sign_in) if sign_in else expired(request)
+            request_id = request.query_params.get("request")
+            sign_in = provider.sign_in(request_id)
+            if sign_in:
+                return to_consent(sign_in.id) if sign_in.jwt else login(request, sign_in)
+            finished = provider.finished(request_id)
+            return to_consent(finished.id) if finished else expired(request)
         form = await request.form()
-        sign_in = provider.sign_in(_form_value(form, "request"))
+        request_id = _form_value(form, "request")
+        sign_in = provider.sign_in(request_id) or provider.finished(request_id)
         if not sign_in or not provider.csrf_matches(sign_in, form.get("csrf")):
             return expired(request)
+        # Already past login (a resubmitted form): don't sign in again.
+        if isinstance(sign_in, FinishedSignIn) or sign_in.jwt:
+            return to_consent(sign_in.id)
         return await signed_in(request, sign_in, lambda: provider.login_with_password(
             sign_in, _form_value(form, "identifier"), _form_value(form, "password")))
 
     @mcp.custom_route("/login/google", methods=["POST"])
     async def google_route(request: Request) -> Response:
         form = await request.form()
-        sign_in = provider.sign_in(request.cookies.get(SIGN_IN_COOKIE))
+        request_id = request.cookies.get(SIGN_IN_COOKIE)
+        sign_in = provider.sign_in(request_id) or provider.finished(request_id)
         # Google's own CSRF check: the same random value in a cookie and in the posted form.
         cookie_token = request.cookies.get(GOOGLE_CSRF_COOKIE) or ""
         form_token = _form_value(form, GOOGLE_CSRF_COOKIE)
         if not sign_in or not google_client_id or not cookie_token \
                 or not hmac.compare_digest(cookie_token.encode(), form_token.encode()):
             return expired(request)
+        if isinstance(sign_in, FinishedSignIn) or sign_in.jwt:
+            return to_consent(sign_in.id)
         return await signed_in(request, sign_in, lambda: provider.login_with_google(
             sign_in, _form_value(form, "credential")))
 
     @mcp.custom_route("/consent", methods=["GET", "POST"])
     async def consent_route(request: Request) -> Response:
         if request.method == "GET":
-            sign_in = provider.sign_in(request.query_params.get("request"))
+            request_id = request.query_params.get("request")
+            sign_in = provider.sign_in(request_id)
             if not sign_in:
-                return expired(request)
+                finished = provider.finished(request_id)
+                return resume(request, finished) if finished else expired(request)
             if not sign_in.jwt:
                 return _redirect(f"/login?request={sign_in.id}")
             lang = pages.language(request.headers.get("accept-language"))
@@ -156,8 +181,14 @@ def register(mcp: FastMCP, provider: RedCheckOAuthProvider, *, google_client_id:
                 username=sign_in.username, redirect_host=sign_in.redirect_host,
             ))
         form = await request.form()
-        sign_in = provider.sign_in(_form_value(form, "request"))
-        if not sign_in or not provider.csrf_matches(sign_in, form.get("csrf")) or not sign_in.jwt:
+        request_id = _form_value(form, "request")
+        sign_in = provider.sign_in(request_id)
+        if not sign_in:
+            finished = provider.finished(request_id)
+            if finished and provider.csrf_matches(finished, form.get("csrf")):
+                return resume(request, finished)
+            return expired(request)
+        if not provider.csrf_matches(sign_in, form.get("csrf")) or not sign_in.jwt:
             return expired(request)
         if _form_value(form, "decision") == "allow":
             return _redirect(provider.approve(sign_in))
