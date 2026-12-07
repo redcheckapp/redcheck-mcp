@@ -24,6 +24,14 @@ Guidance for agents working on `redcheck-mcp`, the MCP server for RedCheck. See 
 - **Notes:** no GET by id and no versioning in the API. `update_note` requires the `updatedAt` the agent read and refuses if it changed, so a user's edit in the web app isn't overwritten. `append` is read + write on our side.
 - **SmartCheck AI:** `POST /ai/analyze` runs in the background; `run_ai_plan` polls `GET /ai/today/analysis` (404 until ready) for up to 60 s.
 
-## Not here yet (sprint 2)
+## Auth (spec `specs/oauth.md`)
 
-OAuth (the server as authorization server, with login and consent), a dedicated revocable MCP token issued by the backend, and read-only access for the demo accounts. Until then the server runs with one token from `REDCHECK_API_TOKEN` and is not deployed.
+- **Two modes.** `--stdio`: one fixed token from `REDCHECK_API_TOKEN`, local only. HTTP: OAuth, and `RedCheckAPI` gets its token per request from `auth/context.py` (`current_access_token`: the SDK's auth context var, or the session's `request_ctx` request, since tools run in the session's task). `REDCHECK_API_TOKEN` is ignored over HTTP. A call can pass its own `token=` (the sign-in flow does; `token=None` sends none).
+- **The server is its own authorization server**, built on the SDK (`OAuthAuthorizationServerProvider`): `auth/provider.py`. The tokens it issues are the backend's MCP tokens (`rcm_...`, `redcheck-backend/specs/mcp-tokens.md`), so expiry, revocation, what a token can reach and the demo accounts' read-only rule all live in the backend. Don't add a token format of our own.
+- **Flow:** `/authorize` opens a pending sign-in (memory, 10 min) and redirects to `/login` → backend `/auth/login` or `/auth/google` → web JWT kept on the pending sign-in → `/consent` → one-time code (memory, 10 min) holding the JWT → `/token` calls `POST /mcp-tokens` with the JWT and returns that token. The JWT is never written anywhere. No refresh tokens.
+- **Storage:** `auth/store.py`, SQLite under `MCP_DATA_DIR`: registered clients (the SDK generates `client_id`, so they must persist) and token hash → client id (the SDK's `/revoke` only revokes a token of the client asking). Never a plain token.
+- **Checking tokens:** `load_access_token` calls `GET /mcp-tokens/current`, cached 60 s per token hash (a revocation takes up to a minute). Non-`rcm_` tokens never reach the backend. A backend error (5xx/network) refuses the request but isn't cached.
+- **Pages:** `web/pages.py` (HTML, every value escaped, en/es from `Accept-Language`) and `web/routes.py`. Forms carry the sign-in id and a CSRF token; Google's redirect mode posts to `/login/google` with its own `g_csrf_token` double-submit check, and our sign-in id travels in the `rc_signin` cookie (`SameSite=None; Secure`). Pages send a CSP with `frame-ancestors 'none'`, and no `form-action` (Chrome applies it to the redirect back to the client). Failed logins: 10 per IP every 10 minutes, in memory.
+- **Redirect URIs:** `https`, or `http` on a loopback host. Custom schemes are refused.
+- **DNS rebinding:** bound to localhost, FastMCP only accepts localhost `Host` headers; `server.transport_security` adds `MCP_PUBLIC_URL`'s host so it works behind a proxy.
+- **SDK quirk:** `/revoke` requires a `client_secret` form field, even empty, for public clients.

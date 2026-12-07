@@ -4,7 +4,7 @@ An [MCP](https://modelcontextprotocol.io) server for [RedCheck](https://redcheck
 
 It is a thin layer over the RedCheck API. It never touches the database, so everything the web app enforces (who owns what, validation, demo accounts) applies here too.
 
-> **Status:** sprint 1 of 2. The server authenticates with one RedCheck token from its configuration, which is enough to try it locally. Sign-in with OAuth, so anyone can add it to Claude or ChatGPT with their own account, comes in sprint 2.
+> **Status:** over HTTP, every user signs in with their own RedCheck account through OAuth, so anyone can add it to Claude or ChatGPT. Over stdio it still uses one token from its configuration, for local use. Not deployed yet.
 
 ## What it offers
 
@@ -42,15 +42,39 @@ Configuration comes from environment variables (see `example.env`):
 | Variable | Meaning |
 |---|---|
 | `REDCHECK_API_URL` | The RedCheck API, e.g. `http://localhost:8080` |
-| `REDCHECK_API_TOKEN` | Your RedCheck token. Log in to the web app and copy `token` from the browser's localStorage. It lasts 24 hours. |
+| `REDCHECK_API_TOKEN` | stdio only. Your RedCheck token: log in to the web app and copy `token` from the browser's localStorage. It lasts 24 hours. Ignored over HTTP. |
 | `MCP_HOST`, `MCP_PORT` | Where the HTTP transport listens (default `127.0.0.1:8000`) |
+| `MCP_PUBLIC_URL` | HTTP only, required. The server's public base URL, used as OAuth issuer, e.g. `https://mcp.example.com` or `http://localhost:8000` |
+| `MCP_DATA_DIR` | HTTP only. Where registered OAuth clients are kept (a SQLite file). Default `data` |
+| `GOOGLE_CLIENT_ID` | Optional. Shows "Sign in with Google" on the login page. The same OAuth client as the web app; add the MCP origin to its authorized JavaScript origins and `<MCP_PUBLIC_URL>/login/google` to its authorized redirect URIs |
 
 ```bash
-.venv/bin/redcheck-mcp            # Streamable HTTP at http://127.0.0.1:8000/mcp
-.venv/bin/redcheck-mcp --stdio    # for clients that start the server themselves
+.venv/bin/redcheck-mcp            # Streamable HTTP at http://127.0.0.1:8000/mcp, with OAuth sign-in
+.venv/bin/redcheck-mcp --stdio    # for local clients that start the server themselves
 ```
 
-### Claude Code
+## Sign-in (OAuth)
+
+Over HTTP the server is its own OAuth 2.1 authorization server, as the MCP spec describes: protected resource metadata, dynamic client registration and PKCE. A client that connects to `<MCP_PUBLIC_URL>/mcp` without a token gets a 401 pointing to the metadata, registers itself and sends the user to the login page. The user signs in with their RedCheck account (password or Google) and allows access. The client then gets a RedCheck MCP token: it lasts 90 days (24 hours for the demo accounts, which are read-only here), and the user can revoke it from RedCheck at any time. There are no refresh tokens: when it expires, the client asks to sign in again.
+
+Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address so the failed-login limit (10 every 10 minutes) counts each user's IP and not the proxy's.
+
+### Claude.ai and ChatGPT
+
+Add a custom connector with the URL `<MCP_PUBLIC_URL>/mcp`. Both need a public HTTPS URL.
+
+### Try OAuth locally
+
+With the backend on `http://localhost:8080`:
+
+```bash
+REDCHECK_API_URL=http://localhost:8080 MCP_PUBLIC_URL=http://localhost:8000 .venv/bin/redcheck-mcp
+npx @modelcontextprotocol/inspector
+```
+
+In the Inspector, pick "Streamable HTTP", enter `http://localhost:8000/mcp` and use "Open Auth Settings" to run the flow. Claude Code works too: `claude mcp add --transport http redcheck http://localhost:8000/mcp`, then `/mcp` to sign in.
+
+### Claude Code (stdio)
 
 ```bash
 claude mcp add redcheck --env REDCHECK_API_URL=http://localhost:8080 --env REDCHECK_API_TOKEN=<token> -- /path/to/redcheck-mcp/.venv/bin/redcheck-mcp --stdio
@@ -75,7 +99,7 @@ In `claude_desktop_config.json`:
 }
 ```
 
-### MCP Inspector
+### MCP Inspector (stdio)
 
 ```bash
 npx @modelcontextprotocol/inspector .venv/bin/redcheck-mcp --stdio
@@ -87,7 +111,7 @@ npx @modelcontextprotocol/inspector .venv/bin/redcheck-mcp --stdio
 .venv/bin/python -m pytest
 ```
 
-The tests run against a fake RedCheck API (`httpx.MockTransport`); they need no backend.
+The tests run against a fake RedCheck API (`httpx.MockTransport`); they need no backend. The OAuth tests drive the whole flow over the ASGI app.
 
 ## License
 

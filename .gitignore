@@ -1,4 +1,6 @@
 .env
+# Registered OAuth clients (MCP_DATA_DIR)
+data/
 .venv/
 __pycache__/
 *.py[cod]
