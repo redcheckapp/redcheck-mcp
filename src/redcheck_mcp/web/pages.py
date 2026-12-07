@@ -25,6 +25,8 @@ TEXT = {
         "error_rate": "Too many failed attempts. Wait a few minutes and try again.",
         "expired_title": "This sign-in has expired",
         "expired": "This sign-in link has expired or is not valid. Start again from your app.",
+        "done_title": "RedCheck is connected",
+        "done": "RedCheck is connected to {client}. You can close this tab.",
     },
     "es": {
         "sign_in_title": "Inicia sesión en RedCheck",
@@ -46,6 +48,8 @@ TEXT = {
         "error_rate": "Demasiados intentos fallidos. Espera unos minutos y vuelve a intentarlo.",
         "expired_title": "Este inicio de sesión ha caducado",
         "expired": "Este enlace de inicio de sesión ha caducado o no es válido. Empieza de nuevo desde tu app.",
+        "done_title": "RedCheck está conectado",
+        "done": "RedCheck ya está conectado a {client}. Puedes cerrar esta pestaña.",
     },
 }
 
@@ -132,6 +136,12 @@ def consent_page(lang: str, *, request_id: str, csrf: str, client_name: str, use
             f'<button type="submit" name="decision" value="deny" class="secondary">{escape(t["deny"])}</button>'
             f'</form>')
     return _page(lang, t["consent_title"].format(client=client_name), body)
+
+
+def done_page(lang: str, *, client_name: str) -> str:
+    t = TEXT[lang]
+    return _page(lang, t["done_title"],
+                 f'<h1>{escape(t["done_title"])}</h1><p>{escape(t["done"].format(client=client_name))}</p>')
 
 
 def expired_page(lang: str) -> str:

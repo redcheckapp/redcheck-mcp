@@ -5,7 +5,7 @@ Flow: /authorize opens a pending sign-in and sends the browser to our /login pag
 issues a one-time code holding that JWT. At /token the code becomes a backend MCP token (POST /mcp-tokens), which
 is the access token the client gets. The JWT is then dropped: it is never written anywhere.
 
-Pending sign-ins and codes live in memory for 10 minutes. Registered clients, and which client each token was
+Pending sign-ins, codes and finished sign-ins (for resubmitted forms) live in memory for 10 minutes. Registered clients, and which client each token was
 issued to, are kept in SQLite (AuthStore). There are no refresh tokens: when an MCP token expires (90 days, 24 h
 for demo accounts) or is revoked in the web app, the client signs in again.
 """
@@ -68,6 +68,19 @@ class PendingSignIn:
         return self.params.redirect_uri.host or ""
 
 
+@dataclass
+class FinishedSignIn:
+    """A sign-in the user already approved or denied, kept so a resubmitted form (double click, reload, back
+    button) lands where the first submit did instead of on the expired page. Never holds the JWT."""
+    id: str
+    csrf: str
+    client_name: str
+    approved: bool
+    redirect_url: str
+    code: str | None
+    expires_at: float
+
+
 class RedCheckAuthorizationCode(AuthorizationCode):
     jwt: str  # in memory only, for at most CODE_TTL
 
@@ -105,6 +118,7 @@ class RedCheckOAuthProvider:
         self.public_url = public_url.rstrip("/")
         self.clock = clock
         self._sign_ins: dict[str, PendingSignIn] = {}
+        self._finished: dict[str, FinishedSignIn] = {}
         self._codes: dict[str, RedCheckAuthorizationCode] = {}
         self._token_cache: dict[str, tuple[float, AccessToken | None]] = {}
 
@@ -139,8 +153,25 @@ class RedCheckOAuthProvider:
         self._prune()
         return self._sign_ins.get(request_id or "")
 
+    def finished(self, request_id: str | None) -> FinishedSignIn | None:
+        self._prune()
+        return self._finished.get(request_id or "")
+
+    def code_unused(self, finished: FinishedSignIn) -> bool:
+        """Whether the code an approved sign-in issued is still waiting to be exchanged."""
+        self._prune()
+        return finished.code is not None and finished.code in self._codes
+
+    def _finish(self, sign_in: PendingSignIn, *, approved: bool, redirect_url: str, code: str | None) -> str:
+        self._sign_ins.pop(sign_in.id, None)
+        self._finished[sign_in.id] = FinishedSignIn(
+            id=sign_in.id, csrf=sign_in.csrf, client_name=sign_in.client_name, approved=approved,
+            redirect_url=redirect_url, code=code, expires_at=self.clock() + CODE_TTL,
+        )
+        return redirect_url
+
     @staticmethod
-    def csrf_matches(sign_in: PendingSignIn, value: Any) -> bool:
+    def csrf_matches(sign_in: PendingSignIn | FinishedSignIn, value: Any) -> bool:
         return isinstance(value, str) and hmac.compare_digest(sign_in.csrf.encode(), value.encode())
 
     async def login_with_password(self, sign_in: PendingSignIn, identifier: str, password: str) -> None:
@@ -172,7 +203,6 @@ class RedCheckOAuthProvider:
     def approve(self, sign_in: PendingSignIn) -> str:
         """The user allowed access: issue a one-time code and return where to send the browser."""
         assert sign_in.jwt, "approve() needs a signed-in user"
-        self._sign_ins.pop(sign_in.id, None)
         params = sign_in.params
         code = RedCheckAuthorizationCode(
             code=secrets.token_urlsafe(32),
@@ -187,12 +217,13 @@ class RedCheckOAuthProvider:
             jwt=sign_in.jwt,
         )
         self._codes[code.code] = code
-        return construct_redirect_uri(str(params.redirect_uri), code=code.code, state=params.state)
+        url = construct_redirect_uri(str(params.redirect_uri), code=code.code, state=params.state)
+        return self._finish(sign_in, approved=True, redirect_url=url, code=code.code)
 
     def deny(self, sign_in: PendingSignIn) -> str:
-        self._sign_ins.pop(sign_in.id, None)
-        return construct_redirect_uri(str(sign_in.params.redirect_uri), error="access_denied",
-                                      error_description="The user denied access.", state=sign_in.params.state)
+        url = construct_redirect_uri(str(sign_in.params.redirect_uri), error="access_denied",
+                                     error_description="The user denied access.", state=sign_in.params.state)
+        return self._finish(sign_in, approved=False, redirect_url=url, code=None)
 
     # --- Tokens ---
 
@@ -266,4 +297,5 @@ class RedCheckOAuthProvider:
     def _prune(self) -> None:
         now = self.clock()
         self._sign_ins = {k: v for k, v in self._sign_ins.items() if v.expires_at > now}
+        self._finished = {k: v for k, v in self._finished.items() if v.expires_at > now}
         self._codes = {k: v for k, v in self._codes.items() if v.expires_at > now}
