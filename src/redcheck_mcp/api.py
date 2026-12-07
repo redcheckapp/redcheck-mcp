@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -25,33 +26,47 @@ class RedCheckError(Exception):
         self.status = status
 
 
+TokenSource = Callable[[], "str | None"]
+
+# Marks "no token given for this call": use the client's own token source.
+_DEFAULT: Any = object()
+
+
 class RedCheckAPI:
-    def __init__(self, base_url: str, token: str | None, *, transport: httpx.AsyncBaseTransport | None = None,
-                 timeout: float = 20.0):
-        headers = {"Accept": "application/json"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        self._client = httpx.AsyncClient(base_url=base_url, headers=headers, transport=transport, timeout=timeout)
+    """One HTTP client for the whole server.
+
+    `token` is either a fixed token (stdio, REDCHECK_API_TOKEN) or a function called on every request, which over
+    HTTP returns the caller's OAuth access token. A call can also pass its own `token` (the sign-in flow does).
+    """
+
+    def __init__(self, base_url: str, token: str | TokenSource | None, *,
+                 transport: httpx.AsyncBaseTransport | None = None, timeout: float = 20.0):
+        self._token: TokenSource = token if callable(token) else (lambda: token)
+        self._client = httpx.AsyncClient(base_url=base_url, headers={"Accept": "application/json"},
+                                         transport=transport, timeout=timeout)
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
     async def request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
-                      json: Any = None) -> Any:
+                      json: Any = None, token: str | None = _DEFAULT) -> Any:
         query = {key: value for key, value in (params or {}).items() if value is not None}
+        bearer = self._token() if token is _DEFAULT else token
+        headers = {"Authorization": f"Bearer {bearer}"} if bearer else None
         try:
-            response = await self._client.request(method, path, params=query or None, json=json)
+            response = await self._client.request(method, path, params=query or None, json=json, headers=headers)
         except httpx.HTTPError:
             raise RedCheckError(UNAVAILABLE) from None
         if response.status_code >= 400:
             raise error_from(response)
         return body_of(response)
 
-    async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return await self.request("GET", path, params=params)
+    async def get(self, path: str, params: dict[str, Any] | None = None, *, token: str | None = _DEFAULT) -> Any:
+        return await self.request("GET", path, params=params, token=token)
 
-    async def post(self, path: str, json: Any = None, params: dict[str, Any] | None = None) -> Any:
-        return await self.request("POST", path, json=json, params=params)
+    async def post(self, path: str, json: Any = None, params: dict[str, Any] | None = None, *,
+                   token: str | None = _DEFAULT) -> Any:
+        return await self.request("POST", path, json=json, params=params, token=token)
 
     async def put(self, path: str, json: Any) -> Any:
         return await self.request("PUT", path, json=json)
@@ -59,8 +74,8 @@ class RedCheckAPI:
     async def patch(self, path: str, json: Any = None) -> Any:
         return await self.request("PATCH", path, json=json)
 
-    async def delete(self, path: str) -> Any:
-        return await self.request("DELETE", path)
+    async def delete(self, path: str, *, token: str | None = _DEFAULT) -> Any:
+        return await self.request("DELETE", path, token=token)
 
 
 def body_of(response: httpx.Response) -> Any:

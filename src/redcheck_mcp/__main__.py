@@ -6,6 +6,9 @@ import argparse
 import sys
 
 from .api import RedCheckAPI
+from .auth.context import current_access_token
+from .auth.provider import RedCheckOAuthProvider
+from .auth.store import AuthStore
 from .config import Config, ConfigError
 from .server import create_server
 
@@ -19,9 +22,22 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         print(f"redcheck-mcp: {error}", file=sys.stderr)
         return 2
-    api = RedCheckAPI(config.api_url, config.api_token)
-    server = create_server(api, host=config.host, port=config.port)
-    server.run(transport="stdio" if args.stdio else "streamable-http")
+    if args.stdio:
+        # Local and single-user: the token from REDCHECK_API_TOKEN.
+        server = create_server(RedCheckAPI(config.api_url, config.api_token), host=config.host, port=config.port)
+        server.run(transport="stdio")
+        return 0
+    # Over HTTP every user signs in with OAuth and each call uses the caller's token; REDCHECK_API_TOKEN is ignored.
+    try:
+        public_url = config.require_public_url()
+    except ConfigError as error:
+        print(f"redcheck-mcp: {error}", file=sys.stderr)
+        return 2
+    api = RedCheckAPI(config.api_url, current_access_token)
+    provider = RedCheckOAuthProvider(api, AuthStore(config.data_dir), public_url)
+    server = create_server(api, host=config.host, port=config.port, oauth=provider,
+                           google_client_id=config.google_client_id)
+    server.run(transport="streamable-http")
     return 0
 
 
