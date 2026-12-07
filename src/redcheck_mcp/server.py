@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from . import prompts, resources
 from .api import RedCheckAPI
@@ -41,9 +43,13 @@ def auth_settings(public_url: str) -> AuthSettings:
 
 
 def transport_security(host: str, public_url: str | None) -> TransportSecuritySettings | None:
-    """FastMCP's DNS rebinding protection only lets localhost Host headers in when bound to localhost. Behind a
-    proxy the requests carry the public host, so it is allowed too."""
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    """Which Host headers the server accepts (DNS rebinding protection).
+
+    FastMCP only turns it on when bound to localhost. With a public URL it stays on whatever the bind address (in
+    the container the server listens on 0.0.0.0): the public host plus the localhost ones. Without a public URL and
+    bound elsewhere, FastMCP's default (off) is kept.
+    """
+    if host not in ("127.0.0.1", "localhost", "::1") and not public_url:
         return None
     hosts, origins = list(LOCAL_HOSTS), list(LOCAL_ORIGINS)
     if public_url:
@@ -76,4 +82,11 @@ def create_server(api: RedCheckAPI, *, host: str = "127.0.0.1", port: int = 8000
     prompts.register(mcp)
     if oauth:
         web_routes.register(mcp, oauth, google_client_id=google_client_id, rate_limiter=rate_limiter)
+
+    # For the container health check: no token, and no call to the backend (a backend outage shouldn't get this
+    # container restarted).
+    @mcp.custom_route("/health", methods=["GET"])
+    async def health(request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
     return mcp

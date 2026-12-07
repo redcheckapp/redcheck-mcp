@@ -4,7 +4,7 @@ An [MCP](https://modelcontextprotocol.io) server for [RedCheck](https://redcheck
 
 It is a thin layer over the RedCheck API. It never touches the database, so everything the web app enforces (who owns what, validation, demo accounts) applies here too.
 
-> **Status:** over HTTP, every user signs in with their own RedCheck account through OAuth, so anyone can add it to Claude or ChatGPT. Over stdio it still uses one token from its configuration, for local use. Not deployed yet.
+> **Status:** over HTTP, every user signs in with their own RedCheck account through OAuth, so anyone can add it to Claude or ChatGPT. Over stdio it still uses one token from its configuration, for local use. Meant to run at `https://mcp.redcheckapp.com` (see [Deploy](#deploy)).
 
 ## What it offers
 
@@ -104,6 +104,25 @@ In `claude_desktop_config.json`:
 ```bash
 npx @modelcontextprotocol/inspector .venv/bin/redcheck-mcp --stdio
 ```
+
+## Deploy
+
+The `Dockerfile` builds an image that runs the HTTP transport on `0.0.0.0:8000` as a non-root user. It runs next to the backend, behind the NGINX gateway, defined in `redcheck-infrastructure` (service `mcp`).
+
+| Variable | In production |
+|---|---|
+| `REDCHECK_API_URL` | `http://backend:8080` (the backend on the compose network) |
+| `MCP_PUBLIC_URL` | `https://mcp.redcheckapp.com` |
+| `GOOGLE_CLIENT_ID` | the web app's client id |
+| `FORWARDED_ALLOW_IPS` | `*`: the container is only reachable through the gateway, so `X-Forwarded-For` can be trusted |
+
+- `/data` is a volume holding the registered OAuth clients. Keep it across redeploys, or every connected client has to register and sign in again.
+- `GET /health` answers `{"status": "ok"}` without a token or a backend call; the image's `HEALTHCHECK` uses it.
+- With `MCP_PUBLIC_URL` set, only its host and localhost are accepted in the `Host` header, even when listening on `0.0.0.0`.
+
+**CI** (`.github/workflows/deploy.yml`): every pull request and push runs the tests. A push to `main` also pushes `<DOCKERHUB_USERNAME>/redcheck-mcp:latest` and runs `docker compose pull mcp && docker compose up -d mcp` on the server over SSH. It needs these repo secrets, the same as the other RedCheck repos: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `SERVER_HOST`, `SERVER_USER`, `SERVER_SSH_KEY`.
+
+**One-time setup:** add the secrets above; in the Google Cloud console, add `https://mcp.redcheckapp.com` to the OAuth client's authorized JavaScript origins and `https://mcp.redcheckapp.com/login/google` to its authorized redirect URIs. The DNS record, certificate and gateway are covered in `redcheck-infrastructure`.
 
 ## Tests
 
