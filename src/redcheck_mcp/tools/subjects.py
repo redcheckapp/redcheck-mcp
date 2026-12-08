@@ -42,7 +42,7 @@ def register(mcp: FastMCP, api: RedCheckAPI) -> None:
     ) -> dict[str, Any]:
         """Rename a subject or change its description."""
         if name is None and description is None:
-            raise ToolError("Nothing to change: give a new name or description.")
+            raise ToolError("Nothing to change. Give a new name or description.")
         current = (await Subjects.load(api)).resolve(subject)
         body = {
             "name": name.strip() if name and name.strip() else current.get("name"),

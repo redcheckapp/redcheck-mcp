@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 UNAVAILABLE = "RedCheck is unavailable right now. Try again in a moment."
-NOT_AUTHENTICATED = "Not authenticated with RedCheck: the token is missing or has expired."
+NOT_AUTHENTICATED = "Not authenticated with RedCheck. The token is missing or has expired."
 FALLBACK_DETAILS = {
     400: "The request was not valid.",
     403: "You are not allowed to do this.",

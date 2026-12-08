@@ -63,7 +63,7 @@ def register(mcp: FastMCP, api: RedCheckAPI) -> None:
     ) -> dict[str, Any]:
         """Change a task's title, description, deadline or priority. Fields left out keep their value."""
         if title is None and description is None and deadline is None and priority is None:
-            raise ToolError("Nothing to change: give at least one of title, description, deadline or priority.")
+            raise ToolError("Nothing to change. Give at least one of title, description, deadline or priority.")
         current = await find_task(api, subject_id, task_id)
         new_deadline = clearable(deadline, current.get("deadline"))
         body = {
