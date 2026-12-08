@@ -9,6 +9,7 @@ Guidance for agents working on `redcheck-mcp`, the MCP server for RedCheck. See 
 - Runtime dependencies are only `mcp` and `httpx`. Add one only when agreed.
 - Tests: `.venv/bin/python -m pytest`. Every tool is tested against `tests/conftest.py`'s `FakeAPI` (an `httpx.MockTransport`): assert the request it sends and the shape it returns. No test needs a running backend.
 - Work is planned as specs in `specs/` (governed by `redcheck-harness`).
+- Copy style (spec `specs/copy-purge.md`) means no long dashes, angle quotes or arrows in any string, few colons in messages and page texts, and page texts of 160 characters at most; `tests/test_copy_style.py` checks the characters and the length.
 
 ## Architecture
 
